@@ -4,6 +4,8 @@ Steg-för-steg guide för att ansluta till DuckLake via Python på en KTH Cloud-
 
 **Krav:** En aktiv nyckel (`.env`) — hämtas från [ducklake-access-manager.app.cloud.cbh.kth.se](https://ducklake-access-manager.app.cloud.cbh.kth.se/)
 
+> **OBS — Linux-distribution:** Det går att välja olika Linux-distributioner när du skapar en deployment på KTH Cloud. Det här tutorialet är skrivet för **Ubuntu** och använder `apt` som pakethanterare. Använder du en annan distro (t.ex. Fedora, Debian, Arch) kan kommandona för att installera paket se annorlunda ut.
+
 ---
 
 ## Steg 1 — Skapa SSH-nyckel och lägg till din KTH Cloud-profil
