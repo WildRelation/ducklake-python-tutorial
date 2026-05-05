@@ -8,6 +8,24 @@ Steg-för-steg guide för att ansluta till DuckLake via Python på en KTH Cloud-
 
 ---
 
+## Hur DuckLake fungerar
+
+DuckLake kombinerar två komponenter:
+
+- **PostgreSQL (ducklake-catalog)** — lagrar metadata: vilka tabeller som finns, schemat, partitionering
+- **Garage S3 (ducklake-garage)** — lagrar själva datan som Parquet-filer i din bucket
+
+DuckDB läser metadata från PostgreSQL och hämtar sedan datafiler direkt från din tilldelade S3-bucket. Det är därför viktigt att du använder DuckLake-extensionen — kopplar du rakt mot PostgreSQL ser du bara metadata, inte den faktiska datan, och bucket-isoleringen fungerar inte.
+
+```
+Din kod (DuckDB + ducklake-extension)
+    │
+    ├── PostgreSQL (ducklake-catalog) — metadata: tabeller, schema
+    └── Garage S3  (ducklake-garage)  — data: Parquet-filer i din bucket
+```
+
+---
+
 ## Steg 1 — Skapa SSH-nyckel och lägg till din KTH Cloud-profil
 
 Generera ett SSH-nyckelpar lokalt:
@@ -47,8 +65,6 @@ sudo apt update
 sudo apt install python3 python3-pip
 ```
 
-> **OBS:** Använd `python3` och `pip3` — inte `python` eller `pip`. Det kan leda till att äldre versioner (Python 2) laddas ner.
-
 Verifiera installationen:
 
 ```bash
@@ -57,8 +73,6 @@ pip3 --version
 ```
 
 ### Skapa en virtuell miljö (god praxis)
-
-Isolera dina beroenden med en virtual environment:
 
 ```bash
 python3 -m venv venv
@@ -72,16 +86,16 @@ source venv/bin/activate
 ## Steg 4 — Installera bibliotek
 
 ```bash
-pip3 install duckdb pandas numpy python-dotenv psycopg2-binary
+pip3 install duckdb pandas python-dotenv
 ```
 
 | Bibliotek | Syfte |
 |---|---|
-| `duckdb` | Analytisk databas-motor |
-| `pandas` | Datahantering |
-| `numpy` | Numeriska beräkningar |
+| `duckdb` | Analytisk databas-motor med DuckLake-stöd |
+| `pandas` | Datahantering och visning av resultat |
 | `python-dotenv` | Läser `.env`-filer |
-| `psycopg2-binary` | PostgreSQL-koppling |
+
+> `psycopg2` behövs inte — DuckLake-extensionen hanterar PostgreSQL-anslutningen internt.
 
 ---
 
@@ -89,111 +103,100 @@ pip3 install duckdb pandas numpy python-dotenv psycopg2-binary
 
 ### 5a. Skapa en `.env`-fil
 
-Skapa en fil som heter `.env` i din projektkatalog och fyll i dina uppgifter från access-managern:
+Kopiera värdena från det genererade DuckDB-scriptet i access-managern och lägg in dem i en `.env`-fil:
 
 ```env
-# --- Storage Settings (S3/Garage) ---
-# Ditt unika Access Key ID (t.ex. GKb...)
-AWS_ACCESS_KEY_ID=<DIN_ACCESS_KEY_ID>
+# --- S3/Garage-uppgifter ---
+AWS_ACCESS_KEY_ID=GKxxxxxxxxxxxxxxxx
+AWS_SECRET_ACCESS_KEY=ditt-hemliga-nyckel
+# Viktigt: host:port utan protokoll (ingen https://)
+AWS_ENDPOINT_URL=ducklake-garage:3900
+AWS_DEFAULT_REGION=garage
+S3_BUCKET=ducklake
 
-# Din hemliga nyckel
-AWS_SECRET_ACCESS_KEY=<DIN_SECRET_ACCESS_KEY>
-
-# URL till lagringstjänsten (t.ex. ducklake-garage:3900)
-AWS_ENDPOINT_URL=<DIN_ENDPOINT_URL>
-
-# Regionen (ofta 'garage' eller 'us-east-1')
-AWS_DEFAULT_REGION=<DIN_REGION>
-
-# Namnet på din bucket
-S3_BUCKET=<DITT_BUCKET_NAMN>
-
-# --- Catalog Settings (Postgres) ---
-# Hostnamn till katalogen (t.ex. ducklake-catalog)
-PGHOST=<DIN_POSTGRES_HOST>
-
-# Port (standard är 5432)
+# --- PostgreSQL-katalog ---
+PGHOST=ducklake-catalog
 PGPORT=5432
-
-# Databasens namn
-PGDATABASE=<DITT_DATABAS_NAMN>
-
-# Ditt användarnamn (t.ex. dl_ro_...)
-PGUSER=<DITT_ANVÄNDARNAMN>
-
-# Ditt lösenord
-PGPASSWORD=<DITT_LÖSENORD>
+PGDATABASE=ducklake
+PGUSER=dl_ro_xxxxxxxx
+PGPASSWORD=ditt-lösenord
 ```
+
+> **Viktigt — endpoint-format:** `AWS_ENDPOINT_URL` ska vara `host:port` utan protokoll. Skriv `ducklake-garage:3900`, inte `https://ducklake-garage:3900`. DuckDB lägger till protokoll baserat på `USE_SSL`-inställningen.
 
 > **Säkerhet:** Lägg till `.env` i din `.gitignore` så att nycklar aldrig pushas till Git.
 
-### 5b. Anslut till DuckLake
+### 5b. Anslutningsskript
 
-Skapa en fil, t.ex. `connect.py`, med följande kod:
+Skriptet `connect.py` i det här repot ansluter till DuckLake i fyra steg:
 
 ```python
 import os
 import duckdb
-import pandas as pd
 from dotenv import load_dotenv
 
-# Läs in miljövariabler från .env
 load_dotenv()
 
-# S3/Garage-uppgifter
-aws_access_key  = os.getenv('AWS_ACCESS_KEY_ID')
-aws_secret_key  = os.getenv('AWS_SECRET_ACCESS_KEY')
-aws_endpoint_url = os.getenv('AWS_ENDPOINT_URL')
-aws_region      = os.getenv('AWS_DEFAULT_REGION')
-s3_bucket       = os.getenv('S3_BUCKET')
+key_id      = os.getenv('AWS_ACCESS_KEY_ID')
+secret_key  = os.getenv('AWS_SECRET_ACCESS_KEY')
+endpoint    = os.getenv('AWS_ENDPOINT_URL')   # host:port, ingen https://
+region      = os.getenv('AWS_DEFAULT_REGION')
+s3_bucket   = os.getenv('S3_BUCKET')
 
-# PostgreSQL-uppgifter (katalog)
 pg_host     = os.getenv('PGHOST')
-pg_port     = os.getenv('PGPORT')
+pg_port     = os.getenv('PGPORT', '5432')
 pg_database = os.getenv('PGDATABASE')
 pg_user     = os.getenv('PGUSER')
 pg_password = os.getenv('PGPASSWORD')
 
-try:
-    # Öppna DuckDB-anslutning
-    conn = duckdb.connect()
+conn = duckdb.connect()
 
-    # Installera och ladda PostgreSQL-extension
-    conn.execute("INSTALL postgres")
-    conn.execute("LOAD postgres")
-    print("✓ PostgreSQL extension loaded")
+# Steg 1: Ladda DuckLake- och PostgreSQL-extension
+conn.execute("INSTALL ducklake")
+conn.execute("INSTALL postgres")
+conn.execute("LOAD ducklake")
+conn.execute("LOAD postgres")
 
-    # Konfigurera S3/Garage-uppgifter
-    conn.execute(f"""
-        CREATE SECRET (
-            TYPE S3,
-            KEY_ID '{aws_access_key}',
-            SECRET '{aws_secret_key}',
-            ENDPOINT '{aws_endpoint_url}',
-            REGION '{aws_region}'
-        )
-    """)
-    print("✓ S3/Garage credentials configured")
+# Steg 2: Skapa PostgreSQL-hemlighet (katalogen)
+conn.execute(f"""
+    CREATE OR REPLACE SECRET pg_secret (
+        TYPE postgres,
+        HOST '{pg_host}',
+        PORT {pg_port},
+        DATABASE '{pg_database}',
+        USER '{pg_user}',
+        PASSWORD '{pg_password}'
+    )
+""")
 
-    # Koppla PostgreSQL-katalogen
-    conn.execute(f"""
-        ATTACH 'dbname={pg_database} host={pg_host} port={pg_port} user={pg_user} password={pg_password}'
-        AS pg_catalog (TYPE postgres)
-    """)
-    print("✓ PostgreSQL catalog attached")
+# Steg 3: Skapa S3/Garage-hemlighet
+# URL_STYLE 'path' och USE_SSL false krävs för Garage
+conn.execute(f"""
+    CREATE OR REPLACE SECRET garage_secret (
+        TYPE s3,
+        PROVIDER config,
+        KEY_ID '{key_id}',
+        SECRET '{secret_key}',
+        REGION '{region}',
+        ENDPOINT '{endpoint}',
+        URL_STYLE 'path',
+        USE_SSL false
+    )
+""")
 
-    # Exempelfråga — lista tabeller
-    result = conn.execute(
-        "SELECT * FROM pg_catalog.information_schema.tables LIMIT 5"
-    ).df()
-    print("\n✓ Data retrieved from PostgreSQL:")
-    print(result)
+# Steg 4: Koppla DuckLake mot din bucket
+# DATA_PATH styr vilken bucket som används — det är här bucket-isoleringen sker
+conn.execute(f"""
+    ATTACH 'ducklake:postgres:dbname={pg_database}' AS my_ducklake (
+        DATA_PATH 's3://{s3_bucket}/'
+    )
+""")
 
-    conn.close()
-    print("\n✓ Connection closed successfully")
+# Lista tillgängliga tabeller
+tables = conn.execute("SHOW ALL TABLES").df()
+print(tables)
 
-except Exception as e:
-    print(f"✗ Error: {e}")
+conn.close()
 ```
 
 ### 5c. Kör skriptet
@@ -204,11 +207,52 @@ python3 connect.py
 
 ---
 
+## Steg 6 — Fråga data
+
+När anslutningen fungerar frågar du tabeller via prefixet `my_ducklake`:
+
+```python
+# Lista alla tillgängliga tabeller
+conn.execute("SHOW ALL TABLES").df()
+
+# Hämta de första raderna ur en tabell
+df = conn.execute("SELECT * FROM my_ducklake.titanic LIMIT 10").df()
+print(df)
+
+# Aggregering
+conn.execute("""
+    SELECT survived, COUNT(*) AS antal
+    FROM my_ducklake.titanic
+    GROUP BY survived
+""").df()
+```
+
+> Tabellnamnen beror på vad som finns i din bucket. Kör `SHOW ALL TABLES` för att se vad som är tillgängligt.
+
+---
+
 ## Felsökning
 
-| Fel | Möjlig orsak |
-|---|---|
-| `ModuleNotFoundError` | Kör `pip3 install <paket>` eller aktivera venv |
-| `Connection refused` | Fel `PGHOST` eller `PGPORT` i `.env` |
-| `InvalidSignatureError` | Fel `AWS_ACCESS_KEY_ID` eller `AWS_SECRET_ACCESS_KEY` |
-| `NoSuchBucket` | Fel `S3_BUCKET`-namn i `.env` |
+| Fel | Möjlig orsak | Åtgärd |
+|---|---|---|
+| `ModuleNotFoundError` | Saknat paket | `pip3 install duckdb pandas python-dotenv` |
+| `Extension "ducklake" not found` | Gammal DuckDB-version | `pip3 install --upgrade duckdb` |
+| `Connection refused` | Fel `PGHOST` eller körs lokalt | Skriptet måste köras inifrån KTH Cloud-clustret |
+| `AuthorizationHeaderMalformed` | `AWS_ENDPOINT_URL` har `https://`-prefix | Ta bort protokollet — bara `host:port` |
+| `InvalidSignatureError` | Fel `AWS_DEFAULT_REGION` | Ska vara `garage`, inte `us-east-1` |
+| `NoSuchBucket` | Fel `S3_BUCKET`-namn | Kontrollera exakt bucket-namn i access-managern |
+| `No tables found` | Rätt anslutning men bucket är tom | Kontakta kursadministratören |
+
+### Vanligaste misstaget — fel anslutningsmetod
+
+Det räcker inte att koppla mot PostgreSQL direkt. Följande kod kopplar **förbi** DuckLake och ger samma resultat oavsett vilken bucket du har tillgång till:
+
+```python
+# FEL — kopplar rakt mot PostgreSQL, bucket-tilldelning spelar ingen roll
+conn.execute(f"""
+    ATTACH 'dbname={pg_database} host={pg_host} ...' AS pg_catalog (TYPE postgres)
+""")
+conn.execute("SELECT * FROM pg_catalog.information_schema.tables")
+```
+
+Använd alltid DuckLake-connectorn med `ducklake:postgres:dbname=...` och `DATA_PATH 's3://{bucket}/'`.
