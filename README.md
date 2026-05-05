@@ -112,7 +112,8 @@ AWS_SECRET_ACCESS_KEY=ditt-hemliga-nyckel
 # Viktigt: host:port utan protokoll (ingen https://)
 AWS_ENDPOINT_URL=ducklake-garage:3900
 AWS_DEFAULT_REGION=garage
-S3_BUCKET=ducklake
+# Bucket-namnet varierar — se vilket namn du fick tilldelat i access-managern
+S3_BUCKET=<ditt-bucket-namn>
 
 # --- PostgreSQL-katalog ---
 PGHOST=ducklake-catalog
